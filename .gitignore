@@ -1,0 +1,6 @@
+# Environment file (contains passwords)
+scripts/.env
+
+# OS files
+.DS_Store
+Thumbs.db

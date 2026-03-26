@@ -21,17 +21,27 @@
 
 set -euo pipefail
 
-echo "============================================"
-echo "  Step 2: Install PostgreSQL 17"
-echo "============================================"
+# ------------------------------------------
+# โหลดค่าจาก .env
+# ------------------------------------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${SCRIPT_DIR}/.env"
 
-# ------------------------------------------
-# ตัวแปรที่ต้องแก้ไข
-# ------------------------------------------
-# ⚠️ เปลี่ยน password เหล่านี้ก่อนใช้งานจริง!
-AIRFLOW_DB_NAME="airflow_db"
-AIRFLOW_DB_USER="airflow_user"
-AIRFLOW_DB_PASSWORD="CHANGE_ME_STRONG_PASSWORD_HERE"  # <<< เปลี่ยนตรงนี้!
+if [ ! -f "${ENV_FILE}" ]; then
+    echo "ERROR: ไม่พบไฟล์ ${ENV_FILE}"
+    echo "กรุณา copy .env.example เป็น .env แล้วแก้ไขค่าก่อนรัน:"
+    echo "  cp ${SCRIPT_DIR}/.env.example ${ENV_FILE}"
+    exit 1
+fi
+
+set -a
+source "${ENV_FILE}"
+set +a
+
+echo "============================================"
+echo "  Step 2: Install PostgreSQL ${PG_VERSION}"
+echo "  Config loaded from: ${ENV_FILE}"
+echo "============================================"
 
 # ------------------------------------------
 # 2.1 เพิ่ม PostgreSQL Official Repository
@@ -55,11 +65,11 @@ apt-get update -y
 # - postgresql-17: ตัว database server
 # - postgresql-client-17: command-line tools (psql, pg_dump, etc.)
 # - postgresql-contrib-17: extensions เพิ่มเติม
-echo "[2.2] Installing PostgreSQL 17..."
+echo "[2.2] Installing PostgreSQL ${PG_VERSION}..."
 apt-get install -y \
-    postgresql-17 \
-    postgresql-client-17 \
-    postgresql-contrib-17
+    "postgresql-${PG_VERSION}" \
+    "postgresql-client-${PG_VERSION}" \
+    "postgresql-contrib-${PG_VERSION}"
 
 # เปิดใช้งาน service
 systemctl enable postgresql
@@ -127,12 +137,12 @@ echo "Database '${AIRFLOW_DB_NAME}' created successfully."
 #   - ถ้า DB อยู่คนละเครื่อง ให้เปลี่ยนเป็น IP ของ server
 echo "[2.4] Tuning PostgreSQL for production..."
 
-PG_CONF="/etc/postgresql/17/main/postgresql.conf"
+PG_CONF="/etc/postgresql/${PG_VERSION}/main/postgresql.conf"
 
 # สำรองไฟล์ config ก่อนแก้ไข
 cp "${PG_CONF}" "${PG_CONF}.backup.$(date +%Y%m%d)"
 
-cat >> "${PG_CONF}" << 'EOF'
+cat >> "${PG_CONF}" << EOF
 
 # =============================================================================
 # Airflow Production Tuning (appended by setup script)
@@ -140,16 +150,16 @@ cat >> "${PG_CONF}" << 'EOF'
 
 # --- Connection Settings ---
 listen_addresses = 'localhost'        # bind เฉพาะ localhost (ปลอดภัย)
-max_connections = 200                 # รองรับ Airflow components ทั้งหมด
-port = 5432
+max_connections = ${PG_MAX_CONNECTIONS}                 # รองรับ Airflow components ทั้งหมด
+port = ${PG_PORT}
 
 # --- Memory Settings ---
-# ปรับตามขนาด RAM ของเครื่อง (ค่าด้านล่างสำหรับ 8GB RAM)
-shared_buffers = 2GB                  # 25% ของ RAM
-effective_cache_size = 4GB            # 50% ของ RAM
-work_mem = 16MB                       # ต่อ operation
-maintenance_work_mem = 512MB          # สำหรับ VACUUM, INDEX
-wal_buffers = 64MB
+# ปรับตามขนาด RAM ของเครื่อง
+shared_buffers = ${PG_SHARED_BUFFERS}                  # 25% ของ RAM
+effective_cache_size = ${PG_EFFECTIVE_CACHE_SIZE}            # 50% ของ RAM
+work_mem = ${PG_WORK_MEM}                       # ต่อ operation
+maintenance_work_mem = ${PG_MAINTENANCE_WORK_MEM}          # สำหรับ VACUUM, INDEX
+wal_buffers = ${PG_WAL_BUFFERS}
 
 # --- WAL (Write-Ahead Log) Settings ---
 wal_level = replica                   # รองรับ replication ในอนาคต
@@ -170,10 +180,10 @@ log_rotation_age = 1d
 log_rotation_size = 100MB
 log_min_duration_statement = 1000     # log queries ที่ใช้เวลา > 1 วินาที
 log_line_prefix = '%m [%p] %q%u@%d '
-log_timezone = 'Asia/Bangkok'
+log_timezone = '${TIMEZONE}'
 
 # --- Locale ---
-timezone = 'Asia/Bangkok'
+timezone = '${TIMEZONE}'
 
 # --- Autovacuum (ทำความสะอาด dead tuples อัตโนมัติ) ---
 autovacuum = on
@@ -193,7 +203,7 @@ EOF
 # ⚠️ ไม่ควรเปิด 0.0.0.0/0 ใน production
 echo "[2.5] Configuring pg_hba.conf..."
 
-PG_HBA="/etc/postgresql/17/main/pg_hba.conf"
+PG_HBA="/etc/postgresql/${PG_VERSION}/main/pg_hba.conf"
 cp "${PG_HBA}" "${PG_HBA}.backup.$(date +%Y%m%d)"
 
 cat > "${PG_HBA}" << 'EOF'
@@ -245,7 +255,7 @@ echo "============================================"
 echo "  PostgreSQL 17 installation completed!"
 echo ""
 echo "  Connection string for Airflow:"
-echo "  postgresql+psycopg2://${AIRFLOW_DB_USER}:****@localhost:5432/${AIRFLOW_DB_NAME}"
+echo "  postgresql+psycopg2://${AIRFLOW_DB_USER}:****@${PG_HOST}:${PG_PORT}/${AIRFLOW_DB_NAME}"
 echo ""
 echo "  Next: Run 03-install-airflow.sh"
 echo "============================================"

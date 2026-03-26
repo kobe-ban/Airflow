@@ -22,8 +22,26 @@
 
 set -euo pipefail
 
+# ------------------------------------------
+# โหลดค่าจาก .env
+# ------------------------------------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${SCRIPT_DIR}/.env"
+
+if [ ! -f "${ENV_FILE}" ]; then
+    echo "ERROR: ไม่พบไฟล์ ${ENV_FILE}"
+    echo "กรุณา copy .env.example เป็น .env แล้วแก้ไขค่าก่อนรัน:"
+    echo "  cp ${SCRIPT_DIR}/.env.example ${ENV_FILE}"
+    exit 1
+fi
+
+set -a
+source "${ENV_FILE}"
+set +a
+
 echo "============================================"
 echo "  Step 5: Setup Systemd Services"
+echo "  Config loaded from: ${ENV_FILE}"
 echo "============================================"
 
 # ------------------------------------------
@@ -41,7 +59,7 @@ echo "============================================"
 # - LimitNOFILE=65536: เพิ่ม file descriptor limit
 echo "[5.1] Creating airflow-webserver.service..."
 
-cat > /etc/systemd/system/airflow-webserver.service << 'EOF'
+cat > /etc/systemd/system/airflow-webserver.service << EOF
 [Unit]
 Description=Apache Airflow Webserver
 # ต้องรอให้ network และ PostgreSQL พร้อมก่อน
@@ -50,17 +68,17 @@ Wants=postgresql.service
 
 [Service]
 # รันด้วย user airflow (ไม่ใช่ root)
-User=airflow
-Group=airflow
+User=${AIRFLOW_USER}
+Group=${AIRFLOW_GROUP}
 Type=simple
 
 # โหลด environment variables
-EnvironmentFile=/home/airflow/.env
-Environment="AIRFLOW_HOME=/home/airflow/airflow"
-Environment="PATH=/home/airflow/venv/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=${AIRFLOW_HOME_DIR}/.env
+Environment="AIRFLOW_HOME=${AIRFLOW_HOME}"
+Environment="PATH=${VENV_PATH}/bin:/usr/local/bin:/usr/bin:/bin"
 
 # คำสั่ง start webserver
-ExecStart=/home/airflow/venv/bin/airflow webserver --port 8080
+ExecStart=${VENV_PATH}/bin/airflow webserver --port ${AIRFLOW_WEBSERVER_PORT}
 
 # Restart policy
 Restart=on-failure
@@ -69,8 +87,6 @@ StartLimitInterval=300
 StartLimitBurst=5
 
 # Security hardening
-# - PrivateTmp: ใช้ /tmp แยก (ป้องกันอ่านไฟล์ tmp ของ service อื่น)
-# - NoNewPrivileges: ห้ามยกระดับสิทธิ์
 PrivateTmp=true
 NoNewPrivileges=true
 
@@ -100,23 +116,23 @@ EOF
 # ⚠️ ถ้า scheduler หยุดทำงาน, DAGs ทั้งหมดจะไม่ถูก schedule
 echo "[5.2] Creating airflow-scheduler.service..."
 
-cat > /etc/systemd/system/airflow-scheduler.service << 'EOF'
+cat > /etc/systemd/system/airflow-scheduler.service << EOF
 [Unit]
 Description=Apache Airflow Scheduler
 After=network.target postgresql.service
 Wants=postgresql.service
 
 [Service]
-User=airflow
-Group=airflow
+User=${AIRFLOW_USER}
+Group=${AIRFLOW_GROUP}
 Type=simple
 
-EnvironmentFile=/home/airflow/.env
-Environment="AIRFLOW_HOME=/home/airflow/airflow"
-Environment="PATH=/home/airflow/venv/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=${AIRFLOW_HOME_DIR}/.env
+Environment="AIRFLOW_HOME=${AIRFLOW_HOME}"
+Environment="PATH=${VENV_PATH}/bin:/usr/local/bin:/usr/bin:/bin"
 
 # คำสั่ง start scheduler
-ExecStart=/home/airflow/venv/bin/airflow scheduler
+ExecStart=${VENV_PATH}/bin/airflow scheduler
 
 # Restart ทันทีเมื่อ crash (scheduler สำคัญมาก)
 Restart=always
@@ -150,23 +166,23 @@ EOF
 #   TimeDeltaSensorAsync, HttpSensorAsync
 echo "[5.3] Creating airflow-triggerer.service..."
 
-cat > /etc/systemd/system/airflow-triggerer.service << 'EOF'
+cat > /etc/systemd/system/airflow-triggerer.service << EOF
 [Unit]
 Description=Apache Airflow Triggerer
 After=network.target postgresql.service
 Wants=postgresql.service
 
 [Service]
-User=airflow
-Group=airflow
+User=${AIRFLOW_USER}
+Group=${AIRFLOW_GROUP}
 Type=simple
 
-EnvironmentFile=/home/airflow/.env
-Environment="AIRFLOW_HOME=/home/airflow/airflow"
-Environment="PATH=/home/airflow/venv/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=${AIRFLOW_HOME_DIR}/.env
+Environment="AIRFLOW_HOME=${AIRFLOW_HOME}"
+Environment="PATH=${VENV_PATH}/bin:/usr/local/bin:/usr/bin:/bin"
 
 # คำสั่ง start triggerer
-ExecStart=/home/airflow/venv/bin/airflow triggerer
+ExecStart=${VENV_PATH}/bin/airflow triggerer
 
 Restart=always
 RestartSec=5

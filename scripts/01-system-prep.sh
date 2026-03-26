@@ -19,8 +19,26 @@
 
 set -euo pipefail
 
+# ------------------------------------------
+# โหลดค่าจาก .env
+# ------------------------------------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${SCRIPT_DIR}/.env"
+
+if [ ! -f "${ENV_FILE}" ]; then
+    echo "ERROR: ไม่พบไฟล์ ${ENV_FILE}"
+    echo "กรุณา copy .env.example เป็น .env แล้วแก้ไขค่าก่อนรัน:"
+    echo "  cp ${SCRIPT_DIR}/.env.example ${ENV_FILE}"
+    exit 1
+fi
+
+set -a
+source "${ENV_FILE}"
+set +a
+
 echo "============================================"
 echo "  Step 1: System Preparation"
+echo "  Config loaded from: ${ENV_FILE}"
 echo "============================================"
 
 # ------------------------------------------
@@ -88,17 +106,17 @@ python3 --version
 # - --home: กำหนด home directory
 # - --shell /bin/bash: ให้ใช้ bash shell
 # - --no-create-home: ยังไม่สร้าง home (เราจะสร้างเอง)
-echo "[1.4] Creating airflow user..."
-if ! id "airflow" &>/dev/null; then
-    groupadd airflow
+echo "[1.4] Creating ${AIRFLOW_USER} user..."
+if ! id "${AIRFLOW_USER}" &>/dev/null; then
+    groupadd "${AIRFLOW_GROUP}"
     useradd --system \
-        --gid airflow \
-        --home /home/airflow \
+        --gid "${AIRFLOW_GROUP}" \
+        --home "${AIRFLOW_HOME_DIR}" \
         --shell /bin/bash \
-        airflow
-    echo "User 'airflow' created."
+        "${AIRFLOW_USER}"
+    echo "User '${AIRFLOW_USER}' created."
 else
-    echo "User 'airflow' already exists. Skipping."
+    echo "User '${AIRFLOW_USER}' already exists. Skipping."
 fi
 
 # ------------------------------------------
@@ -112,43 +130,46 @@ fi
 #   /home/airflow/airflow/plugins/ - เก็บ custom plugins
 #   /home/airflow/airflow/config/  - เก็บ configuration เพิ่มเติม
 echo "[1.5] Creating directory structure..."
-mkdir -p /home/airflow/airflow/{dags,logs,plugins,config}
-chown -R airflow:airflow /home/airflow
-chmod -R 750 /home/airflow
+mkdir -p "${AIRFLOW_DAGS_FOLDER}" "${AIRFLOW_LOGS_FOLDER}" "${AIRFLOW_PLUGINS_FOLDER}" "${AIRFLOW_HOME}/config"
+chown -R "${AIRFLOW_USER}:${AIRFLOW_GROUP}" "${AIRFLOW_HOME_DIR}"
+chmod -R 750 "${AIRFLOW_HOME_DIR}"
 
 # ------------------------------------------
 # 1.6 ตั้งค่า Environment Variables
 # ------------------------------------------
 # เขียน environment variables ลงไฟล์ /home/airflow/.env
 # เพื่อให้ทุก service ใช้ค่าเดียวกัน
+# สร้างไฟล์ .env สำหรับ Airflow runtime (systemd จะโหลดไฟล์นี้)
+# ค่าจะถูกเพิ่มเติมโดยสคริปต์ 03 และ 04
 echo "[1.6] Setting up environment variables..."
-cat > /home/airflow/.env << 'EOF'
-# Airflow Environment Variables
-AIRFLOW_HOME=/home/airflow/airflow
-AIRFLOW__CORE__DAGS_FOLDER=/home/airflow/airflow/dags
-AIRFLOW__CORE__BASE_LOG_FOLDER=/home/airflow/airflow/logs
-AIRFLOW__CORE__PLUGINS_FOLDER=/home/airflow/airflow/plugins
+cat > "${AIRFLOW_HOME_DIR}/.env" << EOF
+# Airflow Runtime Environment Variables
+# (สร้างโดย setup script - ค่าจาก .env.example)
+AIRFLOW_HOME=${AIRFLOW_HOME}
+AIRFLOW__CORE__DAGS_FOLDER=${AIRFLOW_DAGS_FOLDER}
+AIRFLOW__CORE__BASE_LOG_FOLDER=${AIRFLOW_LOGS_FOLDER}
+AIRFLOW__CORE__PLUGINS_FOLDER=${AIRFLOW_PLUGINS_FOLDER}
 
 # ป้องกันไม่ให้โหลด example DAGs ใน production
 AIRFLOW__CORE__LOAD_EXAMPLES=False
 
 # Python path
-PATH=/home/airflow/venv/bin:$PATH
+PATH=${VENV_PATH}/bin:\$PATH
 EOF
 
-chown airflow:airflow /home/airflow/.env
+chown "${AIRFLOW_USER}:${AIRFLOW_GROUP}" "${AIRFLOW_HOME_DIR}/.env"
 
 # เพิ่ม environment variables ใน .bashrc ของ airflow user
 # เพื่อให้ทำงานเมื่อ login ด้วย airflow user
-cat >> /home/airflow/.bashrc << 'EOF'
+cat >> "${AIRFLOW_HOME_DIR}/.bashrc" << EOF
 
 # Load Airflow environment
 set -a
-source /home/airflow/.env
+source ${AIRFLOW_HOME_DIR}/.env
 set +a
 EOF
 
-chown airflow:airflow /home/airflow/.bashrc
+chown "${AIRFLOW_USER}:${AIRFLOW_GROUP}" "${AIRFLOW_HOME_DIR}/.bashrc"
 
 # ------------------------------------------
 # 1.7 ตั้งค่า Firewall (UFW)
@@ -158,8 +179,8 @@ chown airflow:airflow /home/airflow/.bashrc
 # - 8080: Airflow Webserver
 # - 5432: PostgreSQL (เฉพาะ localhost เท่านั้น - ไม่เปิดจากภายนอก)
 echo "[1.7] Configuring firewall..."
-ufw allow 22/tcp comment 'SSH'
-ufw allow 8080/tcp comment 'Airflow Webserver'
+ufw allow "${FIREWALL_SSH_PORT}/tcp" comment 'SSH'
+ufw allow "${FIREWALL_WEBSERVER_PORT}/tcp" comment 'Airflow Webserver'
 # PostgreSQL ไม่ต้อง allow เพราะจะ bind เฉพาะ localhost
 ufw --force enable
 ufw status verbose
@@ -170,13 +191,13 @@ ufw status verbose
 # เพิ่ม file descriptor limits สำหรับ airflow user
 # Airflow อาจเปิดไฟล์จำนวนมาก (logs, connections)
 echo "[1.8] Configuring system limits..."
-cat >> /etc/security/limits.conf << 'EOF'
+cat >> /etc/security/limits.conf << EOF
 
 # Airflow production limits
-airflow soft nofile 65536
-airflow hard nofile 65536
-airflow soft nproc 65536
-airflow hard nproc 65536
+${AIRFLOW_USER} soft nofile 65536
+${AIRFLOW_USER} hard nofile 65536
+${AIRFLOW_USER} soft nproc 65536
+${AIRFLOW_USER} hard nproc 65536
 EOF
 
 # ------------------------------------------
@@ -187,15 +208,15 @@ EOF
 # - daily: หมุน log ทุกวัน
 # - compress: บีบอัด log เก่า
 echo "[1.9] Setting up log rotation..."
-cat > /etc/logrotate.d/airflow << 'EOF'
-/home/airflow/airflow/logs/*.log {
+cat > /etc/logrotate.d/airflow << EOF
+${AIRFLOW_LOGS_FOLDER}/*.log {
     daily
     missingok
-    rotate 30
+    rotate ${AIRFLOW_LOG_ROTATE_DAYS}
     compress
     delaycompress
     notifempty
-    create 0640 airflow airflow
+    create 0640 ${AIRFLOW_USER} ${AIRFLOW_GROUP}
     sharedscripts
 }
 EOF

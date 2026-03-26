@@ -21,6 +21,23 @@
 
 set -uo pipefail
 
+# ------------------------------------------
+# โหลดค่าจาก .env
+# ------------------------------------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${SCRIPT_DIR}/.env"
+
+if [ ! -f "${ENV_FILE}" ]; then
+    echo "ERROR: ไม่พบไฟล์ ${ENV_FILE}"
+    echo "กรุณา copy .env.example เป็น .env แล้วแก้ไขค่าก่อนรัน:"
+    echo "  cp ${SCRIPT_DIR}/.env.example ${ENV_FILE}"
+    exit 1
+fi
+
+set -a
+source "${ENV_FILE}"
+set +a
+
 # สี สำหรับ output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -88,8 +105,8 @@ else
 fi
 
 # Airflow logs size
-if [ -d /home/airflow/airflow/logs ]; then
-    LOG_SIZE=$(du -sh /home/airflow/airflow/logs 2>/dev/null | awk '{print $1}')
+if [ -d "${AIRFLOW_LOGS_FOLDER}" ]; then
+    LOG_SIZE=$(du -sh "${AIRFLOW_LOGS_FOLDER}" 2>/dev/null | awk '{print $1}')
     echo "  [INFO] Airflow logs size: ${LOG_SIZE}"
 fi
 
@@ -116,17 +133,17 @@ else
 fi
 
 # Database exists
-if sudo -u postgres psql -lqt | cut -d \| -f 1 | grep -qw airflow_db; then
-    check_pass "Database 'airflow_db' exists"
+if sudo -u postgres psql -lqt | cut -d \| -f 1 | grep -qw "${AIRFLOW_DB_NAME}"; then
+    check_pass "Database '${AIRFLOW_DB_NAME}' exists"
 else
-    check_fail "Database 'airflow_db' NOT found"
+    check_fail "Database '${AIRFLOW_DB_NAME}' NOT found"
 fi
 
 # Active connections
 ACTIVE_CONN=$(sudo -u postgres psql -t -c \
-    "SELECT count(*) FROM pg_stat_activity WHERE datname = 'airflow_db';" 2>/dev/null | tr -d ' ')
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = '${AIRFLOW_DB_NAME}';" 2>/dev/null | tr -d ' ')
 if [ -n "${ACTIVE_CONN}" ]; then
-    echo "  [INFO] Active connections to airflow_db: ${ACTIVE_CONN}"
+    echo "  [INFO] Active connections to ${AIRFLOW_DB_NAME}: ${ACTIVE_CONN}"
 fi
 
 echo ""
@@ -159,7 +176,7 @@ echo ""
 # ส่ง HTTP request ไปที่ webserver เพื่อตรวจว่าตอบสนองได้
 echo "--- Airflow Web UI ---"
 
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:8080/health" 2>/dev/null || echo "000")
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${AIRFLOW_WEBSERVER_PORT}/health" 2>/dev/null || echo "000")
 if [ "${HTTP_CODE}" = "200" ]; then
     check_pass "Web UI health endpoint responds (HTTP ${HTTP_CODE})"
 elif [ "${HTTP_CODE}" = "302" ] || [ "${HTTP_CODE}" = "401" ]; then
@@ -176,10 +193,10 @@ echo ""
 # ใช้ airflow CLI ตรวจว่า connect database ได้
 echo "--- Airflow Database ---"
 
-if sudo -u airflow bash -c "
-    source /home/airflow/.env
-    export AIRFLOW_HOME=/home/airflow/airflow
-    /home/airflow/venv/bin/airflow db check
+if sudo -u "${AIRFLOW_USER}" bash -c "
+    source ${AIRFLOW_HOME_DIR}/.env
+    export AIRFLOW_HOME=${AIRFLOW_HOME}
+    ${VENV_PATH}/bin/airflow db check
 " &>/dev/null; then
     check_pass "Airflow can connect to database"
 else
@@ -194,14 +211,14 @@ echo ""
 # ตรวจว่ามี DAGs และไม่มี import errors
 echo "--- Airflow DAGs ---"
 
-DAG_COUNT=$(find /home/airflow/airflow/dags -name "*.py" -not -name "__*" 2>/dev/null | wc -l)
+DAG_COUNT=$(find "${AIRFLOW_DAGS_FOLDER}" -name "*.py" -not -name "__*" 2>/dev/null | wc -l)
 echo "  [INFO] DAG files found: ${DAG_COUNT}"
 
 # ตรวจ import errors
-IMPORT_ERRORS=$(sudo -u airflow bash -c "
-    source /home/airflow/.env
-    export AIRFLOW_HOME=/home/airflow/airflow
-    /home/airflow/venv/bin/airflow dags list-import-errors 2>/dev/null
+IMPORT_ERRORS=$(sudo -u "${AIRFLOW_USER}" bash -c "
+    source ${AIRFLOW_HOME_DIR}/.env
+    export AIRFLOW_HOME=${AIRFLOW_HOME}
+    ${VENV_PATH}/bin/airflow dags list-import-errors 2>/dev/null
 " | grep -c "ERROR" 2>/dev/null || echo "0")
 
 if [ "${IMPORT_ERRORS}" = "0" ]; then
